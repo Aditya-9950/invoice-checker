@@ -161,12 +161,19 @@ def _call_claude(block: dict, client: anthropic.Anthropic) -> ExtractedInvoice:
                 fallbacks="default",
             )
         except anthropic.AuthenticationError as exc:
-            raise ExtractionError("The AI service rejected the API key. Check the app's secrets.") from exc
+            raise ExtractionError(
+                "The AI service rejected the API key. Check the app's secrets, or remove the key to use demo mode."
+            ) from exc
         except anthropic.PermissionDeniedError as exc:
             raise ExtractionError("The API key is not allowed to use this model.") from exc
         except anthropic.RateLimitError as exc:
             raise ExtractionError("The AI service is busy. Please try again in a minute.") from exc
         except anthropic.BadRequestError as exc:
+            if "credit balance" in str(exc.message).lower():
+                raise ExtractionError(
+                    "The API account has no credit left. Add credit, or set DEMO_MODE = true in the "
+                    "app's secrets to try the test invoices without AI calls."
+                ) from exc
             raise ExtractionError(f"The AI service could not accept this file: {exc.message}") from exc
         except anthropic.APIStatusError as exc:
             raise ExtractionError(f"The AI service had a problem ({exc.status_code}). Please try again.") from exc

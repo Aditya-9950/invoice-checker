@@ -212,3 +212,10 @@ def test_api_errors_become_clerk_messages(status, message):
     error = {"type": "error", "error": {"type": "api_error", "message": "x"}}
     with pytest.raises(ExtractionError, match=message):
         extract_invoice(CLEAN_PDF, FakeClaude((status, error)).client())
+
+
+def test_no_credit_left_gets_its_own_message():
+    error = {"type": "error", "error": {"type": "invalid_request_error",
+                                        "message": "Your credit balance is too low to access the Anthropic API."}}
+    with pytest.raises(ExtractionError, match="no credit left.*DEMO_MODE"):
+        extract_invoice(CLEAN_PDF, FakeClaude((400, error)).client())
