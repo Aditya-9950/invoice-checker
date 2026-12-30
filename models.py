@@ -52,7 +52,9 @@ class ExtractedInvoice(BaseModel):
     tax: Money = Field(description="Sales tax as printed.")
     shipping: Money = Field(description="Shipping or delivery charge as printed.")
     discount: Money = Field(description="Positive number: the amount subtracted.")
-    total: Money = Field(description="Amount due as printed.")
+    total: Money = Field(
+        description="Amount due as printed. Negative if printed as a credit, e.g. '-50.00', '(50.00)' or '50.00 CR'."
+    )
 
     # Payment details
     bank_routing_number: str | None = Field(description="As printed. Keep any masking, e.g. '*****0021'.")

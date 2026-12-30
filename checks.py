@@ -172,3 +172,130 @@ def check_duplicates(
             f"No paid invoice from this supplier for the same amount within {window} days.",
         ))
     return results
+
+
+# --- Maths ----------------------------------------------------------------------
+
+CENT = Decimal("0.01")
+
+
+def _qty(q: Decimal) -> str:
+    return f"{q.normalize():f}"
+
+
+def _line_sum(invoice: ExtractedInvoice) -> Decimal | None:
+    """Sum of line amounts, or None if there are no lines or any line has no amount."""
+    if not invoice.line_items or any(li.amount is None for li in invoice.line_items):
+        return None
+    return sum((li.amount for li in invoice.line_items), Decimal("0"))
+
+
+def _check_line_amounts(invoice: ExtractedInvoice) -> CheckResult:
+    lines = invoice.line_items
+    if not lines:
+        return CheckResult("line_amount_mismatch", Status.WARNING,
+                           "No line items, so line amounts could not be checked.")
+    checkable = [(n, li) for n, li in enumerate(lines, start=1)
+                 if li.quantity is not None and li.unit_price is not None and li.amount is not None]
+    # Within a cent either way: suppliers round half-up or half-even, and both are fine.
+    wrong = [(n, li) for n, li in checkable if abs(li.quantity * li.unit_price - li.amount) >= CENT]
+    if wrong:
+        n, li = wrong[0]
+        more = f" ({len(wrong) - 1} more line(s) also wrong)" if len(wrong) > 1 else ""
+        expected = (li.quantity * li.unit_price).quantize(CENT)
+        return CheckResult(
+            "line_amount_mismatch", Status.FAIL,
+            f"Line {n} ({li.description or 'no description'}): {_qty(li.quantity)} × {_usd(li.unit_price)}"
+            f" = {_usd(expected)}, but the invoice says {_usd(li.amount)}.{more}",
+        )
+    skipped = len(lines) - len(checkable)
+    if skipped:
+        return CheckResult(
+            "line_amount_mismatch", Status.PASS,
+            f"{len(checkable)} of {len(lines)} lines checked; {skipped} had no quantity or unit price (e.g. a lump sum).",
+        )
+    return CheckResult("line_amount_mismatch", Status.PASS, "Every line: quantity × unit price = line amount.")
+
+
+def _check_lines_vs_subtotal(invoice: ExtractedInvoice, line_sum: Decimal | None) -> CheckResult:
+    if not invoice.line_items:
+        return CheckResult("line_items_subtotal_mismatch", Status.WARNING,
+                           "No line items, so they could not be compared with the subtotal.")
+    if line_sum is None:
+        return CheckResult("line_items_subtotal_mismatch", Status.WARNING,
+                           "A line has no amount, so the lines could not be added up.")
+    if invoice.subtotal is None:
+        return CheckResult("line_items_subtotal_mismatch", Status.PASS,
+                           "No subtotal printed; the lines were checked against the amount due instead.")
+    if line_sum != invoice.subtotal:
+        return CheckResult(
+            "line_items_subtotal_mismatch", Status.FAIL,
+            f"Line items add up to {_usd(line_sum)}, but the subtotal says {_usd(invoice.subtotal)}"
+            f" (difference {_usd(abs(invoice.subtotal - line_sum))}).",
+        )
+    return CheckResult("line_items_subtotal_mismatch", Status.PASS,
+                       f"Line items add up to the subtotal ({_usd(line_sum)}).")
+
+
+def _check_total(invoice: ExtractedInvoice, line_sum: Decimal | None) -> CheckResult:
+    if invoice.total is None:
+        return CheckResult("total_mismatch", Status.WARNING,
+                           "No amount due, so the total could not be checked.")
+    if invoice.subtotal is not None:
+        base, base_label = invoice.subtotal, "Subtotal"
+    elif line_sum is not None:
+        base, base_label = line_sum, "Line items"
+    else:
+        return CheckResult("total_mismatch", Status.WARNING,
+                           "No subtotal or complete line amounts, so the amount due could not be checked.")
+
+    # Charges not printed count as zero. The discount is always subtracted,
+    # whichever sign the AI gave it.
+    parts = [f"{base_label} {_usd(base)}"]
+    expected = base
+    for label, value in (("tax", invoice.tax), ("shipping", invoice.shipping)):
+        if value is not None:
+            expected += value
+            parts.append(f"+ {label} {_usd(value)}")
+    if invoice.discount is not None:
+        expected -= abs(invoice.discount)
+        parts.append(f"− discount {_usd(abs(invoice.discount))}")
+    sum_text = " ".join(parts)
+
+    if expected != invoice.total:
+        return CheckResult(
+            "total_mismatch", Status.FAIL,
+            f"{sum_text} = {_usd(expected)}, but the amount due says {_usd(invoice.total)}"
+            f" (difference {_usd(abs(invoice.total - expected))}).",
+        )
+    return CheckResult("total_mismatch", Status.PASS, f"{sum_text} = {_usd(expected)}, matching the amount due.")
+
+
+def check_maths(invoice: ExtractedInvoice) -> list[CheckResult]:
+    """Do the printed numbers add up? Three results: line amounts, lines vs subtotal, total."""
+    line_sum = _line_sum(invoice)
+    return [
+        _check_line_amounts(invoice),
+        _check_lines_vs_subtotal(invoice, line_sum),
+        _check_total(invoice, line_sum),
+    ]
+
+
+# --- Amount due -----------------------------------------------------------------
+
+def check_amount_due(invoice: ExtractedInvoice) -> list[CheckResult]:
+    """Is this something we should pay at all? Separate from maths: a credit note adds up fine.
+
+    No result when the total is missing: check_missing_fields already reports that.
+    """
+    if invoice.total is None:
+        return []
+    if invoice.total < 0:
+        return [CheckResult(
+            "amount_due_not_positive", Status.FAIL,
+            f"Amount due is negative ({_usd(invoice.total)}); this may be a credit note and must not be paid as an invoice.",
+        )]
+    if invoice.total == 0:
+        return [CheckResult("amount_due_not_positive", Status.WARNING,
+                            "Amount due is $0.00; check this is a real invoice.")]
+    return [CheckResult("amount_due_not_positive", Status.PASS, f"Amount due is {_usd(invoice.total)}.")]
