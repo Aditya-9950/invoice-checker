@@ -12,6 +12,7 @@ from enum import Enum
 
 from history import PaidInvoice
 from models import ExtractedInvoice
+from suppliers import Supplier
 
 
 class Status(str, Enum):
@@ -299,3 +300,104 @@ def check_amount_due(invoice: ExtractedInvoice) -> list[CheckResult]:
         return [CheckResult("amount_due_not_positive", Status.WARNING,
                             "Amount due is $0.00; check this is a real invoice.")]
     return [CheckResult("amount_due_not_positive", Status.PASS, f"Amount due is {_usd(invoice.total)}.")]
+
+
+# --- Bank details ---------------------------------------------------------------
+
+_MASK_CHARS = "*Xx•"
+
+
+def _digits_and_masks(number: str) -> str:
+    """Keep digits and mask characters; drop spaces, dashes and other punctuation."""
+    return "".join(c for c in number if c.isdigit() or c in _MASK_CHARS)
+
+
+def _is_masked(number: str) -> bool:
+    return any(c in _MASK_CHARS for c in number)
+
+
+def routing_checksum_ok(routing: str) -> bool:
+    """US ABA check digit: weights 3,7,1 repeated; the weighted sum must end in 0."""
+    if len(routing) != 9 or not routing.isdigit():
+        return False
+    weights = (3, 7, 1) * 3
+    return sum(int(d) * w for d, w in zip(routing, weights)) % 10 == 0
+
+
+def _matches_record(printed: str, record: str) -> bool:
+    """Full number: must be equal. Masked number: the visible start and end must match."""
+    if not _is_masked(printed):
+        return printed == record
+    first_mask = min(printed.index(c) for c in _MASK_CHARS if c in printed)
+    last_mask = max(printed.rindex(c) for c in _MASK_CHARS if c in printed)
+    prefix, suffix = printed[:first_mask], printed[last_mask + 1:]
+    return record.startswith(prefix) and record.endswith(suffix)
+
+
+def _ending(number: str) -> str:
+    """Last 4 digits only, so full account numbers never appear on screen."""
+    return f"ending {number[-4:]}"
+
+
+def check_bank_details(invoice: ExtractedInvoice, suppliers: list[Supplier]) -> list[CheckResult]:
+    """Routing check digit, and printed bank details against the supplier record.
+
+    The check digit only catches misreads and typos: a fraudster's real account
+    has a valid routing number. The comparison with the record catches fraud.
+    """
+    routing = _digits_and_masks(invoice.bank_routing_number or "") or None
+    account = _digits_and_masks(invoice.bank_account_number or "") or None
+    results = []
+
+    # 1. Check digit (only possible on a full, unmasked routing number).
+    if routing is not None and not _is_masked(routing):
+        if len(routing) != 9:
+            results.append(CheckResult("routing_number_invalid", Status.FAIL,
+                                       f"Routing number {routing} is not 9 digits; it may be misread."))
+        elif not routing_checksum_ok(routing):
+            results.append(CheckResult("routing_number_invalid", Status.FAIL,
+                                       f"Routing number {routing} fails the bank check-digit test; it may be misread or mistyped."))
+        else:
+            results.append(CheckResult("routing_number_invalid", Status.PASS,
+                                       "Routing number passes the bank check-digit test."))
+
+    # 2. Compare with the supplier record.
+    if routing is None and account is None:
+        results.append(CheckResult("bank_details_changed", Status.PASS,
+                                   "No bank details on the invoice; payment would go to the account on file."))
+        return results
+
+    record = None
+    if invoice.vendor_name and invoice.vendor_name.strip():
+        vendor = normalize_vendor_name(invoice.vendor_name)
+        record = next((s for s in suppliers if normalize_vendor_name(s.vendor_name) == vendor), None)
+    if record is None:
+        results.append(CheckResult("supplier_not_on_record", Status.WARNING,
+                                   "Supplier not found in the approved-supplier list, so the bank details could not be compared."))
+        return results
+
+    differences = []
+    if routing is not None and not _matches_record(routing, record.bank_routing_number):
+        differences.append(f"routing {routing} (record {record.bank_routing_number})")
+    if account is not None and not _matches_record(account, record.bank_account_number):
+        differences.append(f"account {_ending(account)} (record {_ending(record.bank_account_number)})")
+
+    if differences:
+        results.append(CheckResult(
+            "bank_details_changed", Status.FAIL,
+            f"Bank details differ from the supplier record: {', '.join(differences)}. "
+            "Confirm with the supplier using the contact details on file, not those on this invoice.",
+        ))
+    elif (routing and _is_masked(routing)) or (account and _is_masked(account)):
+        results.append(CheckResult(
+            "bank_details_changed", Status.PASS,
+            "Bank details are partly hidden on the invoice; the visible digits match the supplier record.",
+        ))
+    elif routing is None or account is None:
+        shown = "routing number" if routing is not None else "account number"
+        results.append(CheckResult("bank_details_changed", Status.PASS,
+                                   f"Only the {shown} is shown; it matches the supplier record."))
+    else:
+        results.append(CheckResult("bank_details_changed", Status.PASS,
+                                   "Bank details match the supplier record."))
+    return results
