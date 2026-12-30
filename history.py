@@ -16,6 +16,12 @@ class PaidInvoice:
     invoice_date: date
     total: Decimal
     paid_date: date
+    # True for invoices a clerk marked as approved in this browser session (not yet paid).
+    approved_in_session: bool = False
+
+    @property
+    def recorded_as(self) -> str:
+        return "approved" if self.approved_in_session else "paid"
 
 
 def load_paid_invoices(path: Path = SEED_HISTORY) -> list[PaidInvoice]:

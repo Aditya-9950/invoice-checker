@@ -246,3 +246,60 @@ def test_undo_goes_back_to_the_ai_reading(no_ai_calls):
     at.run()
     assert texts(at.warning)[0].startswith("**Needs a human look")
     assert next(t for t in at.text_input if t.key.endswith("_subtotal")).value == "2650.00"
+
+
+# --- Mark as approved ---------------------------------------------------------------
+
+def approve_button(at: AppTest):
+    return next(b for b in at.button if b.label == "Mark as approved")
+
+
+def test_clean_invoice_can_be_approved_and_shows_in_the_sidebar(no_ai_calls):
+    at = demo_page_with("01")
+    assert not approve_button(at).disabled
+    approve_button(at).click()
+    at.run()
+    assert not at.exception
+    assert texts(at.success)[0].startswith("**Approved by you on")
+    assert at.sidebar.subheader[0].value == "Approved this session (1)"
+    assert not any(b.label == "Mark as approved" for b in at.button)  # settled: no second approval
+
+
+def test_blocked_invoice_cannot_be_approved(no_ai_calls):
+    at = demo_page_with("03")
+    assert approve_button(at).disabled
+    assert any("Mark as approved is off" in m.value for m in at.markdown)
+
+
+def test_issues_need_the_confirmation_box_first(no_ai_calls):
+    at = demo_page_with("02")
+    assert approve_button(at).disabled
+    at.checkbox[0].check().run()
+    assert not approve_button(at).disabled
+
+
+def test_a_resent_copy_of_an_approved_invoice_is_blocked(ai_reads):
+    ai_reads("01")
+    at = upload(page(), "01")
+    approve_button(at).click()
+    at.run()
+    # The supplier sends the same invoice again as a new file (different bytes, same reading).
+    resent = (INVOICES_DIR / INVOICES["01"]["file"]).read_bytes() + b"\n% resent"
+    at.file_uploader[0].upload("resent.pdf", resent, "application/pdf")
+    at.run()
+    assert not at.exception
+    banner = texts(at.error)[0]
+    assert banner.startswith("**Blocked: do not approve.**") and "already approved on" in banner
+    comparison = at.dataframe[0].value
+    assert list(comparison[""]) == ["This invoice", "Already approved"]
+    assert approve_button(at).disabled
+
+
+def test_undo_approval_brings_the_decision_back(no_ai_calls):
+    at = demo_page_with("01")
+    approve_button(at).click()
+    at.run()
+    next(b for b in at.button if b.label == "Undo approval").click()
+    at.run()
+    assert at.sidebar.subheader[0].value == "Approved this session (0)"
+    assert not approve_button(at).disabled

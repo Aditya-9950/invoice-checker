@@ -7,11 +7,13 @@ The page never approves anything. It says what is safe to approve and what needs
 a human look, with one plain line per check, next to the original document.
 """
 
+from datetime import date
 from decimal import Decimal
 
 import anthropic
 import streamlit as st
 
+import approvals
 import corrections
 import demo
 import extract
@@ -104,8 +106,10 @@ def show_matches(result: CheckResult, invoice: ExtractedInvoice, invoice_date) -
     rows = [{"": "This invoice", "Invoice #": text(invoice.invoice_number),
              "Invoice date": f"{invoice_date:%m/%d/%Y}" if invoice_date else text(invoice.invoice_date_raw),
              "Amount": usd(invoice.total), "Paid on": "Not paid"}]
-    rows += [{"": "Already paid", "Invoice #": m.invoice_number, "Invoice date": f"{m.invoice_date:%m/%d/%Y}",
-              "Amount": usd(m.total), "Paid on": f"{m.paid_date:%m/%d/%Y}"} for m in result.matches]
+    rows += [{"": f"Already {m.recorded_as}", "Invoice #": m.invoice_number,
+              "Invoice date": f"{m.invoice_date:%m/%d/%Y}", "Amount": usd(m.total),
+              "Paid on": (f"Approved {m.paid_date:%m/%d/%Y} (this session)" if m.approved_in_session
+                          else f"{m.paid_date:%m/%d/%Y}")} for m in result.matches]
     st.dataframe(rows, hide_index=True, width="stretch")
 
 
@@ -212,6 +216,44 @@ def show_correction_form(current: ExtractedInvoice, file_key: str, corrected: bo
             st.rerun()
 
 
+def show_decision(invoice: ExtractedInvoice, report, file_key: str, cleared_count: int) -> None:
+    """The clerk's decision. Off when a check blocks approval or the approval can't be recorded."""
+    st.subheader("Decision")
+    blockers = approvals.approval_blockers(invoice, report)
+    if blockers:
+        st.markdown("**Mark as approved is off:**\n" + "\n".join(f"- {b}" for b in blockers))
+    confirmed = True
+    if not blockers and approvals.needs_acknowledgement(report, cleared_count):
+        confirmed = st.checkbox("I checked the issues above against the document.",
+                                key=f"ack_{file_key}")
+    if st.button("Mark as approved", type="primary", icon=":material/task_alt:",
+                 disabled=bool(blockers) or not confirmed, key=f"approve_{file_key}"):
+        st.session_state["approved"][file_key] = approvals.to_history(invoice, report.dates.invoice_date, date.today())
+        st.rerun()
+    st.caption("Approving adds this invoice to the history for this browser session, "
+               "so a second copy is blocked as a duplicate.")
+
+
+def show_approved_banner(record, file_key: str) -> None:
+    st.success(f"**Approved by you on {record.paid_date:%m/%d/%Y}.** {record.vendor_name} invoice "
+               f"{record.invoice_number} for {usd(record.total)} is now in this session's history: "
+               "any copy of it will be blocked as a duplicate.", icon=":material/task_alt:")
+    if st.button("Undo approval", icon=":material/undo:", key=f"unapprove_{file_key}"):
+        del st.session_state["approved"][file_key]
+        st.rerun()
+
+
+def show_approved_list(approved: dict) -> None:
+    with st.sidebar:
+        st.subheader(f"Approved this session ({len(approved)})")
+        if not approved:
+            st.caption("Nothing approved yet.")
+            return
+        st.dataframe([{"Supplier": r.vendor_name, "Invoice #": r.invoice_number, "Amount": usd(r.total)}
+                      for r in approved.values()], hide_index=True, width="stretch")
+        st.caption("Kept only in this browser session. Refreshing the page clears it.")
+
+
 # --- Page ---------------------------------------------------------------------------
 
 DEMO_BANNER = "Demo mode: the AI reading step is replaced with saved readings. The checks are real."
@@ -284,17 +326,30 @@ st.session_state.setdefault("ai_readings", {})[file_key] = ai_reading
 saved = st.session_state.setdefault("corrections", {}).get(file_key)
 invoice, changes, _ = corrections.apply_corrections(ai_reading, saved) if saved else (ai_reading, [], {})
 
-history, suppliers = load_paid_invoices(), load_suppliers()
+# Approvals made in this session join the paid history. This file's own approval is left out,
+# so its page shows the checks as they were when it was approved, not "duplicate of itself".
+approved = st.session_state.setdefault("approved", {})
+this_approval = approved.get(file_key)
+history = load_paid_invoices() + [r for key, r in approved.items() if key != file_key]
+suppliers = load_suppliers()
 report = run_checks(invoice, history, suppliers)
 
-show_status(report.status, report.results)
+show_approved_list(approved)
+if this_approval:
+    show_approved_banner(this_approval, file_key)
+else:
+    show_status(report.status, report.results)
+cleared = []
 if changes:
     ai_report = run_checks(ai_reading, history, suppliers)
-    show_corrections(changes, corrections.cleared_by_corrections(ai_report.results, report.results))
+    cleared = corrections.cleared_by_corrections(ai_report.results, report.results)
+    show_corrections(changes, cleared)
 left, right = st.columns([3, 2], gap="medium")  # the document needs the room more than the tables
 with left:
     show_document(data, filename)
 with right:
     show_checks(report.results, invoice, report.dates.invoice_date)
     show_fields(invoice, report.dates, corrected=bool(changes))
-    show_correction_form(invoice, file_key, corrected=bool(changes))
+    if not this_approval:  # an approved invoice is settled: undo the approval to change it
+        show_correction_form(invoice, file_key, corrected=bool(changes))
+        show_decision(invoice, report, file_key, len(cleared))

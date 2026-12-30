@@ -131,9 +131,9 @@ def check_duplicates(
         if exact:
             paid = exact[0]
             reason = (f"Same supplier and invoice number as {paid.invoice_number}, "
-                      f"already paid on {_us_date(paid.paid_date)}. Approval blocked.")
+                      f"already {paid.recorded_as} on {_us_date(paid.paid_date)}. Approval blocked.")
             if invoice.total is not None and invoice.total != paid.total:
-                reason = (f"Invoice number {paid.invoice_number} was already paid on "
+                reason = (f"Invoice number {paid.invoice_number} was already {paid.recorded_as} on "
                           f"{_us_date(paid.paid_date)} for {_usd(paid.total)}; this one says "
                           f"{_usd(invoice.total)}. Approval blocked.")
             # An exact duplicate replaces the possible-duplicate result: one flag, not two.
