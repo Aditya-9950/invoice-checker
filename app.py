@@ -275,9 +275,17 @@ def read_demo(uploaded) -> tuple[bytes, str, ExtractedInvoice] | None:
     if uploaded is not None:
         match = demo.find_by_bytes(uploaded.getvalue())
         if match is None:
-            st.warning("Live reading needs an API key with credit. In demo mode, choose one of the "
-                       "test invoices below, or upload one of the files from tests/invoices.",
-                       icon=":material/key_off:")
+            # The file checks run before any AI call and cost nothing, so run them here too:
+            # a locked or 6-page PDF should say so, not just "needs an API key".
+            try:
+                extract.prepare_content_block(uploaded.getvalue())
+            except extract.ExtractionError as exc:
+                st.error(str(exc), icon=":material/error:")
+            else:
+                st.warning("Live reading needs an API key with credit. The file itself is fine and "
+                           "would be sent to the AI. In demo mode, choose one of the test invoices "
+                           "below, or upload one of the files from tests/invoices.",
+                           icon=":material/key_off:")
         else:
             return match.data, match.filename, match.reading
 

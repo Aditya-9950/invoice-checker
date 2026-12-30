@@ -105,10 +105,11 @@ def test_demo_upload_of_a_test_file_uses_its_saved_reading(no_ai_calls):
 
 def test_demo_upload_of_a_new_file_explains_live_reading_needs_a_key(no_ai_calls):
     at = page(with_key=False)
-    at.file_uploader[0].upload("new_invoice.pdf", b"%PDF-1.4 something new", "application/pdf")
+    photo = (Path(__file__).parent / "messy" / "01_phone_photo_sideways_blurry.jpg").read_bytes()
+    at.file_uploader[0].upload("photo.jpg", photo, "image/jpeg")
     at.run()
     assert not at.exception
-    assert "Live reading needs an API key with credit" in texts(at.warning)[0]
+    assert "Live reading needs an API key with credit. The file itself is fine" in texts(at.warning)[0]
 
 
 # --- Live mode ----------------------------------------------------------------------

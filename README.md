@@ -119,6 +119,7 @@ Things that went wrong along the way:
 - Claude first used the SDK's `parse()`, which hides a refusal until it's too late. Its own tests caught that.
 - My secrets file wasn't being picked up, because PowerShell had saved it with a hidden BOM character at the start.
 - One commit never actually happened. Claude noticed and stopped before building the next step on top of it.
+- Right after I pushed the approvals update, **Mark as approved crashed on Streamlit Cloud** with a `TypeError` in `PaidInvoice`. The code on GitHub was right and the tests passed locally, but Streamlit Cloud had kept the old `history.py` loaded. Rebooting the app fixed it, and approving now works on the live link. Lesson: reboot the app after deploying changes to more than one module.
 
 ## What I'd do next with more time
 
@@ -131,7 +132,7 @@ Things that went wrong along the way:
 ## Known limits
 
 - **I haven't tested the live AI reading.** I didn't have API credit, so the live app runs in **demo mode**. The 7 test invoices use hand-checked readings from `ground_truth.json`, but the checks running on them are the real code. So the demo shows what the checks do, **not how accurately the AI reads.** The AI code itself is only tested against a fake API server.
-- **The 7 test invoices are all clean PDFs I generated.** There's no real scan or phone photo yet.
+- **The 7 test invoices are clean PDFs I generated.** I also made 5 messy files (`tests/messy/`): a simulated sideways, blurry phone photo, a 6-page PDF, a broken PDF, a renamed .txt and a password-protected PDF. The app catches the bad files before any AI call, but there's still no real scan or phone photo, and nothing fixes a sideways photo or checks for blur before it goes to the AI.
 - **Approvals and corrections reset** when the app restarts.
 - Claude Opus 5.6 needs Anthropic to keep the data for 30 days, which the council would have to agree to.
 

@@ -10,7 +10,7 @@ What the app showed for each of the 7 test invoices in **demo mode**, compared w
 - **Mode:** demo mode (no API key), choosing each invoice from "Try a test invoice".
 - **How the output was captured:** I ran `app.py` headless with Streamlit's `AppTest`, picked each invoice in turn and copied what the page showed: the banner, each issue line, the dates as read, and whether "Mark as approved" was on. The AI call was replaced with a function that fails if it's ever called, and it never was.
 - **Also clicked through in the browser**, with the saved readings in place of the AI: invoices 02, 03, 05 and 07, correcting the invoice number on 03, and approving 02.
-- **Automated tests:** `pytest`: 243 passed.
+- **Automated tests:** `pytest`: 243 passed for this run; 254 after adding the messy-upload tests below.
 
 ## Summary
 
@@ -102,3 +102,60 @@ The text below is copied exactly from the page.
   - The test approves 01, then uploads the same invoice as a new file. It comes back **Blocked** with "already approved on 12/31/2026".
   - Re-opening the exact same file shows the "Approved by you" banner instead, so the invoice isn't called a duplicate of itself.
   - In demo mode only the 7 original files can be read, so the "new file" case can't be clicked through by hand.
+
+## Messy uploads
+
+The 7 test invoices are clean PDFs. Real uploads won't be, so I made five messy files with `scripts/make_messy_invoices.py` (in `tests/messy/`) and ran each one through the app **before any AI call**.
+
+**AI accuracy on messy files is not tested.** I had no API credit, so no messy file was read by Claude. That includes whether it can read a sideways, blurry photo correctly. What's below is only what the app does *before* the AI: which files it refuses, and what it would send.
+
+**How:** I ran `app.py` with Streamlit's `AppTest`, uploading each file in **live mode** (a fake key, with the AI call replaced by a stub that records what would be sent and makes no network call) and in **demo mode** (no key, which is what the live link runs). `tests/test_messy.py` repeats this as automated tests.
+
+| File | What's wrong with it | Before the AI | What the clerk sees (live and demo mode) |
+|---|---|---|---|
+| `01_phone_photo_sideways_blurry.jpg` | invoice 01 photographed on a desk: tilted, sideways, blurred, uneven light, noise, 4032×3024 | accepted, shrunk to 2576×1932, sent as JPEG | **Live:** goes to the AI (not tested). **Demo:** "Live reading needs an API key with credit. The file itself is fine and would be sent to the AI…" |
+| `six_pages.pdf` | invoice 01 plus 5 pages of terms | refused, no AI call | "This PDF has 6 pages; the limit is 5. Please upload only the invoice pages." |
+| `broken.pdf` | invoice 01 cut off a third of the way, like a failed download | refused, no AI call | "This PDF could not be opened. It may be damaged; try downloading it again." |
+| `notes_renamed.pdf` | a text file renamed to `.pdf` | refused, no AI call | "This file isn't a PDF or an image the tool can read." |
+| `password_protected.pdf` | invoice 01 with a password | refused, no AI call | "This PDF is password-protected. Please upload an unprotected copy." |
+
+### What this showed
+
+- **Every bad file is refused with its own plain reason, and none reaches the AI**, so none costs anything. No checks run on a refused file, so the clerk never sees a misleading "No issues found".
+- **Demo mode used to hide these reasons.** Before this test, demo mode gave all five files the same message: "Live reading needs an API key with credit". The live link runs in demo mode, so a clerk there would never have learned the PDF was locked or too long. I changed demo mode to run the same file checks first, since they cost nothing. The table above is after that change.
+- **The photo is not fixed before it's sent.**
+  - The app turns a photo upright only when the phone saved an orientation tag, and this one has none, so it goes to the AI sideways.
+  - Nothing checks for blur. The app relies on the AI listing what it couldn't read (the `unreadable` field), and on the clerk comparing the fields with the photo.
+  - Whether Claude reads this photo correctly is the main untested question.
+- **The photo is simulated.** No printer or phone was available, so the script draws invoice 01 with the same layout code as the test PDFs and then makes it look like a phone photo. A real photo would have glare, curled paper and perspective that this doesn't.
+
+## What went wrong
+
+Problems I hit while building and checking the app, and how each was fixed.
+
+1. **The SDK's `parse()` hid refusals.**
+   - The first version of `extract.py` used `client.messages.parse()`, which tries to turn the AI's answer into an invoice straight away.
+   - When the AI refused, ran out of room (`max_tokens`), or failed to match the schema, `parse()` raised a validation error before the code could look at *why* it stopped. So the clerk would have seen "incomplete answer" for a refusal.
+   - 4 of the extract tests caught it. The fix was to call `create()`, check `stop_reason` first, and only then read the answer. Each stop reason now gets its own message.
+2. **The "Missing:" label bug.**
+   - Passed checks read "Missing: Supplier name: Supplier name found.", because every missing-field check was labelled "Missing: …", including the ones that passed.
+   - I spotted it in the browser while testing field correction. The label is now just the field name, e.g. "Supplier name: Supplier name found."
+3. **The PDF viewer cut off the right side.**
+   - In a half-width column, the viewer shows the page at a fixed size, so the right side of the invoice was off-screen. That's where the invoice number, dates and amounts are.
+   - The viewer has no zoom setting. The fix: the document gets the wider column (3:2), with a hint to scroll sideways on narrow screens. At 1440 px wide the whole invoice now fits.
+4. **README lines that didn't match the app.** Three lines described things the app doesn't do:
+   - a name field on "Mark as approved" (it's a confirmation checkbox)
+   - approvals going into "the payment history" (only this browser session's)
+   - re-uploading an approved invoice showing "Blocked" (the same file shows "Approved"; a copy saved as a new file is blocked)
+
+   Fixed in the README before submitting (commit `539f596`).
+5. **Approve crashed on Streamlit Cloud until I rebooted.**
+   - Right after I pushed the approvals update, Mark as approved crashed on the live app with a `TypeError` in `PaidInvoice`.
+   - The code on GitHub was right and the tests passed locally, but Streamlit Cloud had kept the old `history.py` loaded. That version of `PaidInvoice` had no `approved_in_session` field, which the new `approvals.py` passes.
+   - Rebooting the app fixed it, and approving now works on the live link. Lesson: reboot the app after deploying changes to more than one module.
+6. **The BOM in `secrets.toml`.**
+   - My local secrets file wasn't being picked up, because PowerShell had saved it with a hidden byte-order mark (BOM) at the start, which broke the first line.
+   - I rewrote it with `[IO.File]::WriteAllText`, which saves without a BOM. After that the app read the key (the app's message changed from "no API key" to "the AI service rejected the API key", which showed the file was being read).
+7. **Smaller ones while making the messy files:**
+   - The first version of the script swapped reportlab's canvas for the photo and never swapped it back, so the next file failed to build.
+   - Password protection with AES needed a package that isn't installed, so the locked PDF uses the older RC4 method. The app only needs to see that the file is locked.
