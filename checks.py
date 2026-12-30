@@ -6,7 +6,7 @@ reason written for a clerk, not a developer.
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 
@@ -401,3 +401,175 @@ def check_bank_details(invoice: ExtractedInvoice, suppliers: list[Supplier]) -> 
         results.append(CheckResult("bank_details_changed", Status.PASS,
                                    "Bank details match the supplier record."))
     return results
+
+
+# --- Dates ----------------------------------------------------------------------
+
+_NUMERIC_DATE = re.compile(r"^\s*(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\s*$")
+_ISO_DATE = re.compile(r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*$")
+_WRITTEN_FORMATS = ("%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y")
+
+
+@dataclass(frozen=True)
+class _Reading:
+    """Possible meanings of one printed date."""
+    us: date | None = None        # month first: 03/04/2026 = March 4
+    day_first: date | None = None  # day first:   03/04/2026 = 3 April
+    fixed: date | None = None     # only one meaning (ISO, or month written in words)
+
+    @property
+    def readable(self) -> bool:
+        return any((self.us, self.day_first, self.fixed))
+
+
+def _safe_date(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _read_date(raw: str) -> _Reading:
+    if m := _ISO_DATE.match(raw):
+        return _Reading(fixed=_safe_date(int(m[1]), int(m[2]), int(m[3])))
+    if m := _NUMERIC_DATE.match(raw):
+        a, b, year = int(m[1]), int(m[2]), int(m[3])
+        year = year + 2000 if year < 100 else year
+        us, day_first = _safe_date(year, a, b), _safe_date(year, b, a)
+        if us is not None and us == day_first:  # e.g. 05/05/2026
+            return _Reading(fixed=us)
+        return _Reading(us=us, day_first=day_first)
+    # Month written in words: "December 8, 2026", "8 Dec 2026", "Dec 8th 2026"
+    text = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", raw.replace(",", " "), flags=re.IGNORECASE)
+    text = " ".join(text.split())
+    for fmt in _WRITTEN_FORMATS:
+        try:
+            return _Reading(fixed=datetime.strptime(text, fmt).date())
+        except ValueError:
+            continue
+    return _Reading()
+
+
+@dataclass(frozen=True)
+class ParsedDates:
+    invoice_date: date | None
+    due_date: date | None
+
+
+def check_dates(invoice: ExtractedInvoice, today: date | None = None) -> tuple[ParsedDates, list[CheckResult]]:
+    """Read the raw dates. US month-first by default; day-first only when the invoice itself shows it.
+
+    Evidence for day-first: a date that is impossible month-first (14/12/2026), or a due
+    date that would fall before the invoice date if read month-first. A missing date gives
+    no result here (check_missing_fields reports it) and None in ParsedDates.
+    """
+    today = today or date.today()
+    raw = {"invoice": invoice.invoice_date_raw, "due": invoice.due_date_raw}
+    raw = {k: v.strip() for k, v in raw.items() if v and v.strip()}
+    readings = {k: _read_date(v) for k, v in raw.items()}
+    results = []
+
+    for key, reading in list(readings.items()):
+        if not reading.readable:
+            label = "Invoice date" if key == "invoice" else "Due date"
+            results.append(CheckResult("date_unreadable", Status.WARNING,
+                                       f"{label} '{raw[key]}' could not be read as a date."))
+            del readings[key]
+
+    only_us = [k for k, r in readings.items() if r.us and not r.day_first]
+    only_day_first = [k for k, r in readings.items() if r.day_first and not r.us]
+
+    def pick(day_first: bool) -> dict[str, date | None]:
+        return {k: r.fixed or (r.day_first if day_first else r.us) for k, r in readings.items()}
+
+    if only_us and only_day_first:
+        results.append(CheckResult(
+            "date_format_conflict", Status.FAIL,
+            f"Dates mix month-first and day-first ({raw[only_us[0]]}, {raw[only_day_first[0]]}), "
+            "so none of them can be trusted. Confirm the dates with the supplier.",
+        ))
+        chosen = {k: r.fixed for k, r in readings.items()}  # only dates with one meaning
+    elif only_day_first:
+        chosen = pick(day_first=True)
+        results.append(CheckResult(
+            "date_format_conflict", Status.WARNING,
+            f"Dates are written day-first ({raw[only_day_first[0]]} cannot be month-first). "
+            f"Read as {_describe(chosen)}; please confirm.",
+        ))
+    else:
+        chosen = pick(day_first=False)
+        as_day_first = pick(day_first=True)
+        if (not only_us and _due_before(chosen) and not _due_before(as_day_first)):
+            chosen = as_day_first
+            results.append(CheckResult(
+                "date_format_conflict", Status.WARNING,
+                "Read month-first, the due date would be before the invoice date, so the dates were read "
+                f"day-first: {_describe(chosen)}; please confirm.",
+            ))
+        elif chosen:
+            how = "Dates read as US month-first" if any(not r.fixed for r in readings.values()) else "Dates read"
+            results.append(CheckResult("date_format_conflict", Status.PASS, f"{how}: {_describe(chosen)}."))
+
+    parsed = ParsedDates(invoice_date=chosen.get("invoice"), due_date=chosen.get("due"))
+
+    if _due_before(chosen):
+        results.append(CheckResult(
+            "due_before_invoice", Status.FAIL,
+            f"Due date {_us_date(parsed.due_date)} is before the invoice date {_us_date(parsed.invoice_date)}.",
+        ))
+    if parsed.invoice_date is not None and parsed.invoice_date > today:
+        results.append(CheckResult("invoice_date_in_future", Status.WARNING,
+                                   f"Invoice date {_us_date(parsed.invoice_date)} is in the future."))
+    return parsed, results
+
+
+def _due_before(dates: dict[str, date | None]) -> bool:
+    inv, due = dates.get("invoice"), dates.get("due")
+    return inv is not None and due is not None and due < inv
+
+
+def _describe(dates: dict[str, date | None]) -> str:
+    parts = [f"{'invoice' if k == 'invoice' else 'due'} {_us_date(d)}" for k, d in dates.items() if d]
+    return ", ".join(parts) or "no usable dates"
+
+
+# --- All checks together ----------------------------------------------------------
+
+class Overall(str, Enum):
+    NO_ISSUES = "no_issues"        # clerk still confirms
+    NEEDS_REVIEW = "needs_review"
+    BLOCKED = "blocked"
+
+
+@dataclass(frozen=True)
+class Report:
+    status: Overall
+    results: list[CheckResult]
+    dates: ParsedDates
+
+
+def overall_status(results: list[CheckResult]) -> Overall:
+    if any(r.blocks_approval for r in results):
+        return Overall.BLOCKED
+    if any(r.status != Status.PASS for r in results):
+        return Overall.NEEDS_REVIEW
+    return Overall.NO_ISSUES
+
+
+def run_checks(
+    invoice: ExtractedInvoice,
+    history: list[PaidInvoice],
+    suppliers: list[Supplier],
+    today: date | None = None,
+) -> Report:
+    """Every check, in the agreed order. The parsed invoice date feeds the duplicates check."""
+    dates, date_results = check_dates(invoice, today)
+    results = (
+        check_missing_fields(invoice)
+        + date_results
+        + check_duplicates(invoice, dates.invoice_date, history)
+        + check_maths(invoice)
+        + check_amount_due(invoice)
+        + check_bank_details(invoice, suppliers)
+    )
+    return Report(status=overall_status(results), results=results, dates=dates)
