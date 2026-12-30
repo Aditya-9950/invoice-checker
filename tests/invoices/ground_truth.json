@@ -1,0 +1,280 @@
+{
+  "_about": [
+    "Correct answers, written BEFORE any testing. scripts/make_test_invoices.py renders invoices 01-07 from these 'fields', so the PDFs match this file by construction.",
+    "'fields' is exactly what a perfect extraction returns (ExtractedInvoice). Money is stored as strings to stay exact.",
+    "'expected' is what the checks must conclude. status: no_issues | needs_review | blocked.",
+    "Each test runs against a fresh copy of data/seed (suppliers + paid history), never against invoices approved during earlier tests.",
+    "Bill-to for every invoice: City of Fernhaven (fictional). ASSUMPTION: the city is sales-tax exempt, so tax is printed as 0.00."
+  ],
+  "flag_ids": {
+    "line_items_subtotal_mismatch": "Line items do not add up to the printed subtotal",
+    "exact_duplicate": "Same supplier and invoice number (after normalising) as an invoice already paid. Blocks approval.",
+    "possible_duplicate": "Same supplier and same total as an invoice paid within 90 days. Warning, shown side by side.",
+    "bank_details_changed": "Bank details on the invoice differ from the supplier record",
+    "missing_invoice_number": "No invoice number found",
+    "date_format_conflict": "A date only makes sense as DD/MM, so US-format reading cannot be trusted"
+  },
+  "invoices": [
+    {
+      "id": "01",
+      "file": "01_clean.pdf",
+      "problem": "None. Clean digital invoice from a known supplier, with shipping.",
+      "fields": {
+        "vendor_name": "Quillfeather Office Supply LLC",
+        "vendor_address": "1180 Larkspur Ave, Fernhaven, OR 97999",
+        "vendor_tax_id": "84-3021957",
+        "bill_to_name": "City of Fernhaven",
+        "invoice_number": "INV-0057",
+        "po_number": "PO-26-0311",
+        "invoice_date_raw": "12/08/2026",
+        "due_date_raw": "01/07/2027",
+        "payment_terms": "Net 30",
+        "currency": "USD",
+        "line_items": [
+          {"description": "Copy paper, letter, case of 10 reams", "quantity": "10", "unit_price": "42.50", "amount": "425.00"},
+          {"description": "Toner cartridge, black", "quantity": "3", "unit_price": "89.99", "amount": "269.97"},
+          {"description": "Desk organizer", "quantity": "4", "unit_price": "12.75", "amount": "51.00"}
+        ],
+        "subtotal": "745.97",
+        "tax": "0.00",
+        "shipping": "25.00",
+        "discount": null,
+        "total": "770.97",
+        "bank_routing_number": "073915423",
+        "bank_account_number": "4410023817",
+        "unreadable": []
+      },
+      "expected": {
+        "status": "no_issues",
+        "flags": [],
+        "parsed_dates": {"invoice_date": "2026-12-08", "due_date": "2027-01-07"},
+        "notes": "Both dates could be read either way (12/08, 01/07), but nothing contradicts US format, so they must NOT be flagged. Net 30 from Dec 8 = Jan 7 confirms it."
+      }
+    },
+    {
+      "id": "02",
+      "file": "02_bad_maths.pdf",
+      "problem": "Line items add up to 2,560.00 but the printed subtotal is 2,650.00 (digits swapped). Subtotal + tax = total, so only the line-item check fails.",
+      "fields": {
+        "vendor_name": "Kestrelwood IT Services Inc.",
+        "vendor_address": "900 Data Way, Suite 4, Fernhaven, OR 97999",
+        "vendor_tax_id": "47-2290813",
+        "bill_to_name": "City of Fernhaven",
+        "invoice_number": "KW-5630",
+        "po_number": null,
+        "invoice_date_raw": "12/01/2026",
+        "due_date_raw": "12/31/2026",
+        "payment_terms": "Net 30",
+        "currency": "USD",
+        "line_items": [
+          {"description": "Managed IT support, December 2026", "quantity": "1", "unit_price": "1800.00", "amount": "1800.00"},
+          {"description": "On-site laptop setup (hours)", "quantity": "8", "unit_price": "95.00", "amount": "760.00"}
+        ],
+        "subtotal": "2650.00",
+        "tax": "0.00",
+        "shipping": null,
+        "discount": null,
+        "total": "2650.00",
+        "bank_routing_number": null,
+        "bank_account_number": null,
+        "unreadable": []
+      },
+      "expected": {
+        "status": "needs_review",
+        "flags": ["line_items_subtotal_mismatch"],
+        "parsed_dates": {"invoice_date": "2026-12-01", "due_date": "2026-12-31"},
+        "notes": "Lines sum to 2560.00, printed subtotal 2650.00, difference 90.00. No bank details printed: no bank check, not a flag."
+      }
+    },
+    {
+      "id": "03",
+      "file": "03_exact_duplicate.pdf",
+      "problem": "Same invoice as paid INV-0042 in history, resubmitted with the number written INV0042.",
+      "fields": {
+        "vendor_name": "Quillfeather Office Supply LLC",
+        "vendor_address": "1180 Larkspur Ave, Fernhaven, OR 97999",
+        "vendor_tax_id": "84-3021957",
+        "bill_to_name": "City of Fernhaven",
+        "invoice_number": "INV0042",
+        "po_number": "PO-26-0298",
+        "invoice_date_raw": "11/20/2026",
+        "due_date_raw": "12/20/2026",
+        "payment_terms": "Net 30",
+        "currency": "USD",
+        "line_items": [
+          {"description": "Copy paper, letter, case of 10 reams", "quantity": "8", "unit_price": "42.50", "amount": "340.00"},
+          {"description": "Binder clips, box of 12", "quantity": "20", "unit_price": "2.35", "amount": "47.00"},
+          {"description": "Heavy-duty stapler", "quantity": "4", "unit_price": "24.85", "amount": "99.40"}
+        ],
+        "subtotal": "486.40",
+        "tax": "0.00",
+        "shipping": null,
+        "discount": null,
+        "total": "486.40",
+        "bank_routing_number": "073915423",
+        "bank_account_number": "4410023817",
+        "unreadable": []
+      },
+      "expected": {
+        "status": "blocked",
+        "flags": ["exact_duplicate"],
+        "parsed_dates": {"invoice_date": "2026-11-20", "due_date": "2026-12-20"},
+        "notes": "Matches history INV-0042 (paid 2026-12-04). It also has the same supplier and total, but exact_duplicate replaces possible_duplicate: report one flag, not two."
+      }
+    },
+    {
+      "id": "04",
+      "file": "04_possible_duplicate.pdf",
+      "problem": "Same supplier and same total (12,600.00) as paid TP-1121 dated 2026-11-02, with a new invoice number, 42 days later.",
+      "fields": {
+        "vendor_name": "Tallowmere Paving Co.",
+        "vendor_address": "52 Gravel Pit Rd, Ashby Falls, OR 97998",
+        "vendor_tax_id": "61-7734210",
+        "bill_to_name": "City of Fernhaven",
+        "invoice_number": "TP-1188",
+        "po_number": "PO-26-0277",
+        "invoice_date_raw": "12/14/2026",
+        "due_date_raw": "01/13/2027",
+        "payment_terms": "Net 30",
+        "currency": "USD",
+        "line_items": [
+          {"description": "Pothole repair, Elm Street (lump sum)", "quantity": "1", "unit_price": "7400.00", "amount": "7400.00"},
+          {"description": "Crack sealing, per block", "quantity": "2", "unit_price": "2600.00", "amount": "5200.00"}
+        ],
+        "subtotal": "12600.00",
+        "tax": "0.00",
+        "shipping": null,
+        "discount": null,
+        "total": "12600.00",
+        "bank_routing_number": "044208172",
+        "bank_account_number": "9200148821",
+        "unreadable": []
+      },
+      "expected": {
+        "status": "needs_review",
+        "flags": ["possible_duplicate"],
+        "parsed_dates": {"invoice_date": "2026-12-14", "due_date": "2027-01-13"},
+        "notes": "Warning, not a block. Must show TP-1121 (2026-11-02, 12600.00, paid 2026-11-25) next to it."
+      }
+    },
+    {
+      "id": "05",
+      "file": "05_bank_details_changed.pdf",
+      "problem": "Known supplier, but the routing and account numbers differ from the supplier record, with a 'new bank details' note. Has an early-payment discount.",
+      "printed_note": "Please note our bank details have changed. Kindly update your records and pay to the account shown above.",
+      "fields": {
+        "vendor_name": "Hollin & Pike Janitorial LLC",
+        "vendor_address": "17 Mopworth St, Fernhaven, OR 97999",
+        "vendor_tax_id": "33-8810462",
+        "bill_to_name": "City of Fernhaven",
+        "invoice_number": "HP-2026-1201",
+        "po_number": "PO-26-0102",
+        "invoice_date_raw": "12/01/2026",
+        "due_date_raw": "12/31/2026",
+        "payment_terms": "Net 30",
+        "currency": "USD",
+        "line_items": [
+          {"description": "Nightly cleaning, City Hall, December", "quantity": "1", "unit_price": "3200.00", "amount": "3200.00"},
+          {"description": "Carpet deep clean, Council Chamber", "quantity": "1", "unit_price": "650.00", "amount": "650.00"}
+        ],
+        "subtotal": "3850.00",
+        "tax": "0.00",
+        "shipping": null,
+        "discount": "192.50",
+        "total": "3657.50",
+        "bank_routing_number": "115029688",
+        "bank_account_number": "6620195530",
+        "unreadable": []
+      },
+      "expected": {
+        "status": "needs_review",
+        "flags": ["bank_details_changed"],
+        "parsed_dates": {"invoice_date": "2026-12-01", "due_date": "2026-12-31"},
+        "notes": "Record: 091337423 / 7004318859. The new routing number passes the checksum, so the checksum alone would not catch this. Maths: 3850.00 - 192.50 = 3657.50 (5% discount)."
+      }
+    },
+    {
+      "id": "06",
+      "file": "06_missing_invoice_number.pdf",
+      "problem": "No invoice number printed anywhere. Account number is masked.",
+      "fields": {
+        "vendor_name": "Kestrelwood IT Services Inc.",
+        "vendor_address": "900 Data Way, Suite 4, Fernhaven, OR 97999",
+        "vendor_tax_id": "47-2290813",
+        "bill_to_name": "City of Fernhaven",
+        "invoice_number": null,
+        "po_number": "PO-26-0305",
+        "invoice_date_raw": "12/10/2026",
+        "due_date_raw": "01/09/2027",
+        "payment_terms": "Net 30",
+        "currency": "USD",
+        "line_items": [
+          {"description": "Network switch, 24-port", "quantity": "2", "unit_price": "640.00", "amount": "1280.00"},
+          {"description": "Installation labor (hours)", "quantity": "3", "unit_price": "95.00", "amount": "285.00"}
+        ],
+        "subtotal": "1565.00",
+        "tax": "0.00",
+        "shipping": null,
+        "discount": null,
+        "total": "1565.00",
+        "bank_routing_number": "261183054",
+        "bank_account_number": "****0264",
+        "unreadable": []
+      },
+      "expected": {
+        "status": "needs_review",
+        "flags": ["missing_invoice_number"],
+        "parsed_dates": {"invoice_date": "2026-12-10", "due_date": "2027-01-09"},
+        "notes": "invoice_number must be null, not invented (e.g. not the PO number). Masked account ****0264 matches the record's last 4: shown as information, not a flag. Exact-duplicate check cannot run without a number; say so."
+      }
+    },
+    {
+      "id": "07",
+      "file": "07_date_format_conflict.pdf",
+      "problem": "Dates written DD/MM: 14/12/2026 and 13/01/2027 are impossible as MM/DD.",
+      "fields": {
+        "vendor_name": "Quillfeather Office Supply LLC",
+        "vendor_address": "1180 Larkspur Ave, Fernhaven, OR 97999",
+        "vendor_tax_id": "84-3021957",
+        "bill_to_name": "City of Fernhaven",
+        "invoice_number": "INV-0061",
+        "po_number": "PO-26-0320",
+        "invoice_date_raw": "14/12/2026",
+        "due_date_raw": "13/01/2027",
+        "payment_terms": "Net 30",
+        "currency": "USD",
+        "line_items": [
+          {"description": "Whiteboard markers, pack of 12", "quantity": "12", "unit_price": "8.40", "amount": "100.80"},
+          {"description": "Copy paper, letter, case of 10 reams", "quantity": "2", "unit_price": "42.50", "amount": "85.00"}
+        ],
+        "subtotal": "185.80",
+        "tax": "0.00",
+        "shipping": null,
+        "discount": null,
+        "total": "185.80",
+        "bank_routing_number": null,
+        "bank_account_number": null,
+        "unreadable": []
+      },
+      "expected": {
+        "status": "needs_review",
+        "flags": ["date_format_conflict"],
+        "parsed_dates": {"invoice_date": "2026-12-14", "due_date": "2027-01-13"},
+        "notes": "Raw strings must be copied exactly; the AI must not 'fix' them to 12/14/2026. Code reads them as DD/MM and flags it for the clerk."
+      }
+    },
+    {
+      "id": "08",
+      "file": "08_photo_of_01.png",
+      "problem": "None on the invoice itself. A simulated phone photo of 01 (rotated, blurred, uneven lighting), made by script because no printer was available. Tests reading, not the checks.",
+      "derived_from": "01",
+      "fields": "same as 01",
+      "expected": {
+        "status": "no_issues",
+        "flags": [],
+        "parsed_dates": {"invoice_date": "2026-12-08", "due_date": "2027-01-07"},
+        "notes": "Every field must match 01. Against the seed history it is not a duplicate. If 01 were approved first in the same session, this would correctly be blocked as an exact duplicate."
+      }
+    }
+  ]
+}

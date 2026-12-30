@@ -1,0 +1,29 @@
+{
+  "_about": "ASSUMPTION: a small sample of the council's approved-supplier records. All names, IDs and bank details are fictional. Routing numbers pass the US ABA checksum.",
+  "suppliers": [
+    {
+      "vendor_name": "Quillfeather Office Supply LLC",
+      "vendor_tax_id": "84-3021957",
+      "bank_routing_number": "073915423",
+      "bank_account_number": "4410023817"
+    },
+    {
+      "vendor_name": "Tallowmere Paving Co.",
+      "vendor_tax_id": "61-7734210",
+      "bank_routing_number": "044208172",
+      "bank_account_number": "9200148821"
+    },
+    {
+      "vendor_name": "Kestrelwood IT Services Inc.",
+      "vendor_tax_id": "47-2290813",
+      "bank_routing_number": "261183054",
+      "bank_account_number": "5531900264"
+    },
+    {
+      "vendor_name": "Hollin & Pike Janitorial LLC",
+      "vendor_tax_id": "33-8810462",
+      "bank_routing_number": "091337423",
+      "bank_account_number": "7004318859"
+    }
+  ]
+}

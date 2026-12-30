@@ -1,0 +1,10 @@
+{
+  "_about": "ASSUMPTION: invoices the council has already paid. This is our own record, so dates are ISO and amounts are exact strings. The app reloads this file on start, so every test runs against the same history.",
+  "paid_invoices": [
+    {"vendor_name": "Quillfeather Office Supply LLC", "invoice_number": "INV-0042", "invoice_date": "2026-11-20", "total": "486.40", "paid_date": "2026-12-04"},
+    {"vendor_name": "Tallowmere Paving Co.", "invoice_number": "TP-1121", "invoice_date": "2026-11-02", "total": "12600.00", "paid_date": "2026-11-25"},
+    {"vendor_name": "Kestrelwood IT Services Inc.", "invoice_number": "KW-5512", "invoice_date": "2026-10-15", "total": "2250.00", "paid_date": "2026-11-10"},
+    {"vendor_name": "Kestrelwood IT Services Inc.", "invoice_number": "KW-5590", "invoice_date": "2026-11-15", "total": "1800.00", "paid_date": "2026-12-10"},
+    {"vendor_name": "Hollin & Pike Janitorial LLC", "invoice_number": "HP-2026-1101", "invoice_date": "2026-11-01", "total": "3850.00", "paid_date": "2026-11-28"}
+  ]
+}
