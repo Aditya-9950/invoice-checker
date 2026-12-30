@@ -193,3 +193,56 @@ def test_every_test_invoice_renders_with_expected_banner(ai_reads, invoice_id):
         assert texts(at.warning)[0].startswith("**Needs a human look")
     else:
         assert texts(at.success)[0].startswith("**No issues found")
+
+
+# --- Clerk corrections (run in demo mode: no AI involved) ---------------------------
+
+def demo_page_with(invoice_id: str) -> AppTest:
+    at = page(with_key=False)
+    label = next(o for o in at.selectbox[0].options if o.startswith(invoice_id))
+    return at.selectbox[0].select(label).run()
+
+
+def correct(at: AppTest, **typed) -> AppTest:
+    for field, value in typed.items():
+        next(t for t in at.text_input if t.key.endswith(f"_{field}")).input(value)
+    next(b for b in at.button if b.label == "Re-run checks with these values").click()
+    return at.run()
+
+
+def test_correction_form_is_filled_with_the_ai_reading(no_ai_calls):
+    at = demo_page_with("02")
+    subtotal = next(t for t in at.text_input if t.key.endswith("_subtotal"))
+    assert subtotal.value == "2650.00"
+
+
+def test_correcting_a_misread_amount_reruns_the_checks(no_ai_calls):
+    at = correct(demo_page_with("02"), subtotal="2,560.00", total="2560.00")
+    assert not at.exception
+    assert texts(at.success)[0].startswith("**No issues found.**")
+    info = next(t for t in texts(at.info) if "Checks re-run with your corrections" in t)
+    assert "Subtotal: $2,650.00 → $2,560.00" in info
+    cleared = next(t for t in texts(at.warning) if "Cleared by your corrections" in t)
+    assert "Lines vs subtotal" in cleared
+
+
+def test_editing_past_a_duplicate_block_is_shown_not_hidden(no_ai_calls):
+    at = correct(demo_page_with("03"), invoice_number="INV0043")
+    assert not any(t.startswith("**Blocked") for t in texts(at.error))
+    cleared = next(t for t in texts(at.warning) if "Cleared by your corrections" in t)
+    assert "Exact duplicate" in cleared and "INV-0042" in cleared
+
+
+def test_a_bad_amount_is_refused_and_nothing_changes(no_ai_calls):
+    at = correct(demo_page_with("02"), total="lots")
+    assert any("is not an amount" in t for t in texts(at.error))
+    assert texts(at.warning)[0].startswith("**Needs a human look")
+    assert not any("Checks re-run" in t for t in texts(at.info))
+
+
+def test_undo_goes_back_to_the_ai_reading(no_ai_calls):
+    at = correct(demo_page_with("02"), subtotal="2560.00", total="2560.00")
+    next(b for b in at.button if b.label == "Undo my corrections").click()
+    at.run()
+    assert texts(at.warning)[0].startswith("**Needs a human look")
+    assert next(t for t in at.text_input if t.key.endswith("_subtotal")).value == "2650.00"

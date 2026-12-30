@@ -12,6 +12,7 @@ from decimal import Decimal
 import anthropic
 import streamlit as st
 
+import corrections
 import demo
 import extract
 from checks import REQUIRED_FIELDS, CheckResult, Overall, Status, run_checks
@@ -22,7 +23,7 @@ from suppliers import load_suppliers
 st.set_page_config(page_title="Invoice checker", page_icon=":material/receipt_long:", layout="wide")
 
 CHECK_LABELS = {
-    **{f"missing_{field.removesuffix('_raw')}": f"Missing: {label}" for field, (label, _) in REQUIRED_FIELDS.items()},
+    **{f"missing_{field.removesuffix('_raw')}": label for field, (label, _) in REQUIRED_FIELDS.items()},
     "date_format_conflict": "Date format",
     "date_unreadable": "Unreadable date",
     "due_before_invoice": "Due date",
@@ -37,6 +38,9 @@ CHECK_LABELS = {
     "bank_details_changed": "Bank details",
     "supplier_not_on_record": "Supplier record",
 }
+
+
+MONEY_FIELDS = {field for field, _, kind in corrections.EDITABLE_FIELDS if kind == "money"}
 
 
 def api_key() -> str | None:
@@ -124,8 +128,8 @@ def show_checks(results: list[CheckResult], invoice: ExtractedInvoice, invoice_d
             st.markdown(f":material/check: **{CHECK_LABELS.get(r.check_id, r.check_id)}:** {r.reason}")
 
 
-def show_fields(invoice: ExtractedInvoice, dates) -> None:
-    st.subheader("What the AI read")
+def show_fields(invoice: ExtractedInvoice, dates, corrected: bool = False) -> None:
+    st.subheader("Fields, with your corrections" if corrected else "What the AI read")
     if invoice.unreadable:
         st.info("The AI could not read: " + "; ".join(invoice.unreadable), icon=":material/blur_on:")
 
@@ -165,6 +169,47 @@ def show_fields(invoice: ExtractedInvoice, dates) -> None:
         )
     else:
         st.caption("No line items found.")
+
+
+def show_corrections(changes: list[corrections.Correction], cleared: list[CheckResult]) -> None:
+    """Say what the clerk changed, and which problems their changes made go away."""
+    def shown(field, value):
+        return usd(value) if isinstance(value, Decimal) or field in MONEY_FIELDS else text(value)
+
+    lines = "; ".join(f"{corrections.LABELS[c.field]}: {shown(c.field, c.ai_value)} → "
+                      f"{shown(c.field, c.new_value)}" for c in changes)
+    st.info(f"**Checks re-run with your corrections.** {lines}", icon=":material/edit_note:")
+    if cleared:
+        items = "\n".join(f"- **{CHECK_LABELS.get(r.check_id, r.check_id)}:** {r.reason}" for r in cleared)
+        st.warning("**Cleared by your corrections.** On the AI's reading these were problems. "
+                   "Confirm against the document that your correction is right:\n" + items,
+                   icon=":material/rule:")
+
+
+def show_correction_form(current: ExtractedInvoice, file_key: str, corrected: bool) -> None:
+    """A form with the editable fields, filled with the current values."""
+    with st.expander("Correct a misread field", expanded=corrected, icon=":material/edit:"):
+        st.caption("Change only what the AI misread, as printed on the document. "
+                   "The checks run again on your values; the AI's reading is kept for comparison.")
+        with st.form(f"correct_{file_key}", border=False):
+            widget = {field: f"fix_{file_key}_{field}" for field, _, _ in corrections.EDITABLE_FIELDS}
+            for field, label, _ in corrections.EDITABLE_FIELDS:
+                st.text_input(label, value=corrections.as_typed(getattr(current, field)), key=widget[field])
+            submitted = st.form_submit_button("Re-run checks with these values", type="primary")
+        if submitted:
+            typed = {field: st.session_state[key] for field, key in widget.items()}
+            _, _, errors = corrections.apply_corrections(st.session_state["ai_readings"][file_key], typed)
+            if errors:
+                for field, message in errors.items():
+                    st.error(f"**{corrections.LABELS[field]}:** {message}", icon=":material/error:")
+            else:
+                st.session_state["corrections"][file_key] = typed
+                st.rerun()
+        if corrected and st.button("Undo my corrections", icon=":material/undo:"):
+            del st.session_state["corrections"][file_key]
+            for key in widget.values():
+                st.session_state.pop(key, None)
+            st.rerun()
 
 
 # --- Page ---------------------------------------------------------------------------
@@ -231,14 +276,25 @@ uploaded = st.file_uploader("Upload a supplier invoice", type=["pdf", "png", "jp
 reading = read_demo(uploaded) if demo_mode else read_live(uploaded, key)
 if reading is None:
     st.stop()
-data, filename, invoice = reading
+data, filename, ai_reading = reading
+file_key = extract.file_hash(data)[:16]
 
-report = run_checks(invoice, load_paid_invoices(), load_suppliers())
+# Corrections are kept per file for this browser session, on top of the AI's reading.
+st.session_state.setdefault("ai_readings", {})[file_key] = ai_reading
+saved = st.session_state.setdefault("corrections", {}).get(file_key)
+invoice, changes, _ = corrections.apply_corrections(ai_reading, saved) if saved else (ai_reading, [], {})
+
+history, suppliers = load_paid_invoices(), load_suppliers()
+report = run_checks(invoice, history, suppliers)
 
 show_status(report.status, report.results)
+if changes:
+    ai_report = run_checks(ai_reading, history, suppliers)
+    show_corrections(changes, corrections.cleared_by_corrections(ai_report.results, report.results))
 left, right = st.columns([3, 2], gap="medium")  # the document needs the room more than the tables
 with left:
     show_document(data, filename)
 with right:
     show_checks(report.results, invoice, report.dates.invoice_date)
-    show_fields(invoice, report.dates)
+    show_fields(invoice, report.dates, corrected=bool(changes))
+    show_correction_form(invoice, file_key, corrected=bool(changes))
