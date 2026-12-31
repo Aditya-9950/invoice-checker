@@ -1,7 +1,7 @@
 # The Invoice That Almost Got Paid: Aditya Unde
 
 **Live app:** https://invoice-checker-the3lidkfmzst4b2otrp6m.streamlit.app/
-**Demo video:** [video link]
+**Demo video:** https://drive.google.com/file/d/1pLRj-czbHZhqyAUqVaCJjDmL-bWCQ2FH/view?usp=sharing
 
 ## The problem, in my words
 
@@ -136,4 +136,4 @@ Things that went wrong along the way:
 - **Approvals and corrections reset** when the app restarts.
 - Claude Opus 5.6 needs Anthropic to keep the data for 30 days, which the council would have to agree to.
 
-## Demo: [video link]
+## Demo: https://drive.google.com/file/d/1pLRj-czbHZhqyAUqVaCJjDmL-bWCQ2FH/view?usp=sharing
